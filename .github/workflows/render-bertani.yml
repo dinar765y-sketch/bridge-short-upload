@@ -1,0 +1,252 @@
+# Render BertaniShort ("Kota Bertani: Hilang dalam Semalam", 69.2 s, 2076 frames,
+# 1080x1920 @30fps) di GitHub Actions — GRATIS.
+#
+# Adaptasi dari pola render-fomo.yml yang TERBUKTI (repo
+# ludigaming48-tech/perbedaan-saham-vs-kripto, 29 Nov 2026: 13/13 job,
+# full quality 5,97 dtk/frame): repo PUBLIK dapat standard runner
+# (4 vCPU / 16 GB) GRATIS dan TANPA BATAS menit. Bedanya dari pola:
+#   - Komposisi BertaniShort, script scripts/render-frames-bertani.mjs
+#     (swangle + disable-dev-shm-usage; DPR via inputProps {post:{dpr}}).
+#   - Test = 10 frame di sekitar frame 114 (shot 1: Titus close-up + oven).
+#   - Full = 13 job paralel, rentang genap ~156 frame (total 2076 frame).
+#   - Output = frame JPEG per chunk (bukan mp4); mux + audio dilakukan
+#     lokal dengan work/audio/mix-bertani.wav (69,2 dtk).
+#
+# Cara pakai:
+#   1. Push repo ini (termasuk src/videos/bertani/ + workflow ini) ke main.
+#   2. Tab Actions > "Render BertaniShort chunks" > Run workflow >
+#      mode: test, dpr: 1 — dulu (10 frame, validasi pipeline + DPR).
+#      LIHAT frame 114 di artifact: harus Titus close-up + oven,
+#      BUKAN biru polos. Bila blank, ulangi test dengan dpr: 0.5.
+#   3. Kalau test lolos, Run workflow > mode: full, dpr: sama seperti test
+#      yang lolos — 13 job paralel, total dinding ~20-30 menit.
+#   4. Download 13 artifact bertani-c01..c13, gabung jadi 2076 frame,
+#      mux lokal dengan mix-bertani.wav jadi bertani-short-1080p.mp4.
+#
+# 2K (1440x2560, scale 1.3333): sama seperti di atas dengan scale: 1.3333.
+# Repo bridge-short ter-clone publik tanpa auth (2 Des 2026) — artifact 2K
+# total ~770 MB tetap dipecah gelombang supaya aman. Karena itu mode full dipecah gelombang
+# via input chunk_set: 'a' = c01-c07 (0-1119), 'b' = c08-c13 (1120-2075).
+# Alur 2K: test (scale 1.3333) -> full chunk_set=a -> download 7 artifact ->
+# HAPUS artifact gelombang A dari GitHub -> full chunk_set=b -> download 6
+# artifact -> hapus lagi -> rakit + mux lokal dengan mix-bertani.wav.
+# 'all' = 13 chunk sekaligus (hanya untuk 1080p; JANGAN untuk 2K).
+#
+# Kualitas: FULL (dpr 1) dulu — di runner Actions 6 dtk/frame masih murah;
+# job terbesar (156f) ~16 mnt, jauh di bawah timeout 330 mnt. Artifact
+# total ~2076 JPEG, di bawah jatah 500 MB akun Free.
+# TIDAK ada mining / crypto — ini render video biasa (Remotion + Three.js).
+
+name: Render BertaniShort chunks
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "test = 10 frame di sekitar frame 114 (validasi pipeline + DPR); full = 13 rentang paralel, 2076 frame; stills = 1 rentang frame apa pun (input frames) untuk QA stills Fase 1"
+        required: true
+        default: test
+        type: choice
+        options:
+          - test
+          - full
+          - stills
+      frames:
+        description: "mode stills: rentang frame yang di-render, mis. 1906-1985 (shot 10) atau 1906-1906 (1 frame)"
+        required: false
+        default: "0-69"
+        type: string
+      dpr:
+        description: "DPR render three.js: 1 = penuh dulu; 0.5 = cadangan bila frame blank (WebGL context lost)"
+        required: true
+        default: "1"
+        type: choice
+        options:
+          - "1"
+          - "0.5"
+      scale:
+        description: "Skala ukuran output: 1 = 1080x1920; 1.3333 = 1440x2560 (2K)"
+        required: true
+        default: "1"
+        type: choice
+        options:
+          - "1"
+          - "1.3333"
+      chunk_set:
+        description: "Gelombang chunk mode full: all = 13 chunk (1080p saja); a = c01-c07; b = c08-c13 (2K: jalankan a lalu b, hapus artifact tiap gelombang)"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - "all"
+          - "a"
+          - "b"
+
+permissions:
+  contents: read
+
+jobs:
+  # ---- Mode test: 1 job, frame 105-114 (shot 1: Titus close-up + oven, before the frame-70 reframe) ----
+  test:
+    if: inputs.mode == 'test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install headless-Chrome deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2 ffmpeg python3
+      - name: npm ci
+        run: npm ci --no-audit --no-fund
+      - name: Locate chrome-headless-shell
+        run: |
+          CHROME=$(ls node_modules/.remotion/chrome-headless-shell/*/linux64/chrome-headless-shell-linux64/chrome-headless-shell 2>/dev/null | head -1)
+          if [ -z "$CHROME" ]; then npx remotion browser ensure; CHROME=$(ls node_modules/.remotion/chrome-headless-shell/*/linux64/chrome-headless-shell-linux64/chrome-headless-shell | head -1); fi
+          echo "CHROME_EXECUTABLE=$CHROME" >> "$GITHUB_ENV"
+          test -x "$CHROME" && echo "chrome OK: $CHROME" || (echo "chrome NOT FOUND"; exit 1)
+      - name: Render frames 105-114
+        env:
+          REMOTION_TMP: ${{ github.workspace }}/remotion-tmp
+        run: |
+          PROPS='{}'
+          if [ "${{ inputs.dpr }}" = "0.5" ]; then PROPS='{"post":{"dpr":0.5}}'; fi
+          echo "props: $PROPS scale: ${{ inputs.scale }}"
+          node scripts/render-frames-bertani.mjs out/bertani/frames-test "105-114" "$PROPS" "${{ inputs.scale }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bertani-test
+          path: out/bertani/frames-test
+          retention-days: 5
+
+  # ---- Mode stills (Fase 1, 4 Des 2026): 1 job, rentang frame apa pun (input `frames`) ----
+  # Dipakai untuk QA stills visual (gesture/kamera) — pola Krakatau D9 (9 run paralel,
+  # 1443 frame, 36 stills dipilih). Repo PUBLIK = runner gratis (perintah L: "Pakai
+  # github public aja biar cepet"). JANGAN render lokal untuk stills.
+  stills:
+    if: inputs.mode == 'stills'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install headless-Chrome deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2 ffmpeg python3
+      - name: npm ci
+        run: npm ci --no-audit --no-fund
+      - name: Locate chrome-headless-shell
+        run: |
+          CHROME=$(ls node_modules/.remotion/chrome-headless-shell/*/linux64/chrome-headless-shell-linux64/chrome-headless-shell 2>/dev/null | head -1)
+          if [ -z "$CHROME" ]; then npx remotion browser ensure; CHROME=$(ls node_modules/.remotion/chrome-headless-shell/*/linux64/chrome-headless-shell-linux64/chrome-headless-shell | head -1); fi
+          echo "CHROME_EXECUTABLE=$CHROME" >> "$GITHUB_ENV"
+          test -x "$CHROME" && echo "chrome OK: $CHROME" || (echo "chrome NOT FOUND"; exit 1)
+      - name: Render frames ${{ inputs.frames }}
+        env:
+          REMOTION_TMP: ${{ github.workspace }}/remotion-tmp
+        run: |
+          PROPS='{}'
+          if [ "${{ inputs.dpr }}" = "0.5" ]; then PROPS='{"post":{"dpr":0.5}}'; fi
+          echo "props: $PROPS scale: ${{ inputs.scale }} frames: ${{ inputs.frames }}"
+          node scripts/render-frames-bertani.mjs out/bertani/frames-stills "${{ inputs.frames }}" "$PROPS" "${{ inputs.scale }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bertani-stills
+          path: out/bertani/frames-stills
+          retention-days: 5
+
+  # ---- Mode full: 13 job paralel, 2076 frame (0..2024), dua gelombang ----
+  # chunk_set waves keep peak artifact storage under the 500 MB free quota
+  # (2K frames total ~770 MB). 'all' runs every chunk.
+  # Dua job (a/b), bukan satu matrix dengan job-level `if`: konteks `matrix`
+  # TIDAK tersedia di job-level `if` (dispatch 422). Langkah render dibagi
+  # lewat YAML anchor &render_steps / *render_steps.
+  render_a:
+    if: inputs.mode == 'full' && (inputs.chunk_set == 'all' || inputs.chunk_set == 'a')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - chunk: "c01"
+            range: "0-159"
+          - chunk: "c02"
+            range: "160-319"
+          - chunk: "c03"
+            range: "320-479"
+          - chunk: "c04"
+            range: "480-639"
+          - chunk: "c05"
+            range: "640-799"
+          - chunk: "c06"
+            range: "800-959"
+          - chunk: "c07"
+            range: "960-1119"
+    steps: &render_steps
+      - uses: actions/checkout@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install headless-Chrome deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2 ffmpeg python3
+      - name: npm ci
+        run: npm ci --no-audit --no-fund
+      - name: Locate chrome-headless-shell
+        run: |
+          CHROME=$(ls node_modules/.remotion/chrome-headless-shell/*/linux64/chrome-headless-shell-linux64/chrome-headless-shell 2>/dev/null | head -1)
+          if [ -z "$CHROME" ]; then npx remotion browser ensure; CHROME=$(ls node_modules/.remotion/chrome-headless-shell/*/linux64/chrome-headless-shell-linux64/chrome-headless-shell | head -1); fi
+          echo "CHROME_EXECUTABLE=$CHROME" >> "$GITHUB_ENV"
+          test -x "$CHROME" && echo "chrome OK: $CHROME" || (echo "chrome NOT FOUND"; exit 1)
+      - name: Render frames ${{ matrix.chunk }} (${{ matrix.range }})
+        env:
+          REMOTION_TMP: ${{ github.workspace }}/remotion-tmp
+        run: |
+          PROPS='{}'
+          if [ "${{ inputs.dpr }}" = "0.5" ]; then PROPS='{"post":{"dpr":0.5}}'; fi
+          echo "props: $PROPS scale: ${{ inputs.scale }}"
+          node scripts/render-frames-bertani.mjs out/bertani/frames-${{ matrix.chunk }} "${{ matrix.range }}" "$PROPS" "${{ inputs.scale }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bertani-${{ matrix.chunk }}
+          path: out/bertani/frames-${{ matrix.chunk }}
+          retention-days: 5
+
+  render_b:
+    if: inputs.mode == 'full' && (inputs.chunk_set == 'all' || inputs.chunk_set == 'b')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - chunk: "c08"
+            range: "1120-1279"
+          - chunk: "c09"
+            range: "1280-1439"
+          - chunk: "c10"
+            range: "1440-1599"
+          - chunk: "c11"
+            range: "1600-1759"
+          - chunk: "c12"
+            range: "1760-1919"
+          - chunk: "c13"
+            range: "1920-2075"
+    steps: *render_steps
